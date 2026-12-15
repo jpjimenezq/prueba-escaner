@@ -113,6 +113,19 @@ final class WalkCoordinator: NSObject, SCNSceneRendererDelegate {
             for child in Array(part.rootNode.childNodes) { scene.rootNode.addChildNode(child) }
         }
         guard !scene.rootNode.childNodes.isEmpty else { return }
+
+        // Capturas texturizadas: sin iluminación (se ven tal cual la foto). Y punto de inicio guardado.
+        var startPos: SCNVector3?
+        scene.rootNode.enumerateHierarchy { node, _ in
+            if node.name == "inicio" { startPos = node.worldPosition }
+            for m in node.geometry?.materials ?? [] {
+                let c = m.diffuse.contents
+                if c is UIImage || c is URL || c is String {
+                    m.lightingModel = .constant
+                    m.isDoubleSided = true
+                }
+            }
+        }
         cameraNode.removeFromParentNode()
         cameraNode.camera = SCNCamera()
         cameraNode.camera?.projectionDirection = .horizontal
@@ -122,8 +135,13 @@ final class WalkCoordinator: NSObject, SCNSceneRendererDelegate {
 
         // Empezamos en el centro de la casa, a la altura de los ojos.
         let (mn, mx) = scene.rootNode.boundingBox
-        floorY = mn.y
-        cameraNode.position = SCNVector3((mn.x + mx.x) / 2, floorY + eyeHeight, (mn.z + mx.z) / 2)
+        if let s = startPos {
+            floorY = s.y - 1.4                      // el teléfono iba a ~1.4 m del piso
+            cameraNode.position = s
+        } else {
+            floorY = mn.y
+            cameraNode.position = SCNVector3((mn.x + mx.x) / 2, floorY + eyeHeight, (mn.z + mx.z) / 2)
+        }
         yaw = 0; pitch = 0
         self.scene = scene
         view.scene = scene

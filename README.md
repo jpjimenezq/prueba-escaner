@@ -27,6 +27,10 @@ Elige tu iPhone, configura tu Team en *Signing* y ejecuta.
 
 Uso: pestaña **Escanear** → «Escanear habitación», camina despacio → «Terminar habitación» → repite por cada cuarto → «Guardar casa». Luego pestaña **Recorrer**.
 
+## Captura "literal" dentro de la app (pestaña Capturar)
+ARKit arma la malla con el LiDAR mientras guarda fotos clave de la cámara (cada ~0.2 m o ~10°). Al terminar, `Baker.swift` elige para cada triángulo la mejor foto y copia sus colores a un atlas de textura (parche de hasta 8×8 texels por triángulo), y guarda `Real_0.usdz`. La pestaña Recorrer lo abre sin iluminación (se ve como la foto). Todo en el iPhone, sin exportar nada.
+Límites: la calidad depende de la malla del LiDAR (alcance ~5 m, huecos en vidrio/espejos/superficies oscuras); no hay corrección de exposición entre fotos ni oclusión, así que puede haber parches de color o "fantasmas" en esquinas. Calidad menor que un splat gaussiano.
+
 ## Recorrido fotorrealista (`web/splat.html`)
 Abre capturas de Gaussian Splatting (`.ply`, `.splat`, `.spz`, `.ksplat`) hechas con una app de captura (Scaniverse, Polycam, Luma…) y las recorre con joystick/WASD, con deslizador de cámara (cerca ↔ lejos) y velocidad. `web/sample/room.splat` es una habitación sintética de prueba (`splat.html?src=sample/room.splat`).
 Para usarlo en el celular: en GitHub › Settings › Pages › Deploy from branch `main` / root, y abre `https://<usuario>.github.io/<repo>/web/splat.html`.
