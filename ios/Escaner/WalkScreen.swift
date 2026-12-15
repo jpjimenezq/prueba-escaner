@@ -13,7 +13,8 @@ final class WalkInput {
 
 struct WalkScreen: View {
     @EnvironmentObject var store: HouseStore
-    private let input = WalkInput()
+    // @State: conserva la MISMA instancia entre redibujados (con `let` se creaba una nueva y el joystick dejaba de llegar al visor).
+    @State private var input = WalkInput()
     @State private var fov = 100.0        // grados; más alto = cámara más alejada
     @State private var speed = 1.8
     @State private var collide = false
@@ -113,6 +114,7 @@ struct WalkRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
+        context.coordinator.input = input
         if context.coordinator.fov != fov { context.coordinator.fov = fov }
         if context.coordinator.loadedVersion != version {
             context.coordinator.load(urls: urls, into: view)
@@ -122,7 +124,7 @@ struct WalkRepresentable: UIViewRepresentable {
 }
 
 final class WalkCoordinator: NSObject, SCNSceneRendererDelegate {
-    let input: WalkInput
+    var input: WalkInput
     var loadedVersion = 0
     /// Campo de visión horizontal en grados. Más alto = cámara "más alejada" (gran angular).
     var fov: Double = 100 { didSet { cameraNode.camera?.fieldOfView = CGFloat(fov) } }
