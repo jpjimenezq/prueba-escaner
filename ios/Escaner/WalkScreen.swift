@@ -20,7 +20,7 @@ struct WalkScreen: View {
             }.padding()
         } else {
             ZStack(alignment: .bottomLeading) {
-                WalkRepresentable(url: store.url, version: store.version, input: input).ignoresSafeArea()
+                WalkRepresentable(urls: store.urls, version: store.version, input: input).ignoresSafeArea()
                 Joystick(input: input).padding(.leading, 30).padding(.bottom, 40)
             }
         }
@@ -51,7 +51,7 @@ struct Joystick: View {
 }
 
 struct WalkRepresentable: UIViewRepresentable {
-    let url: URL
+    let urls: [URL]
     let version: Int
     let input: WalkInput
 
@@ -65,14 +65,14 @@ struct WalkRepresentable: UIViewRepresentable {
         view.delegate = context.coordinator
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(WalkCoordinator.pan(_:)))
         view.addGestureRecognizer(pan)
-        context.coordinator.load(url: url, into: view)
+        context.coordinator.load(urls: urls, into: view)
         context.coordinator.loadedVersion = version
         return view
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
         if context.coordinator.loadedVersion != version {
-            context.coordinator.load(url: url, into: view)
+            context.coordinator.load(urls: urls, into: view)
             context.coordinator.loadedVersion = version
         }
     }
@@ -90,8 +90,15 @@ final class WalkCoordinator: NSObject, SCNSceneRendererDelegate {
 
     init(input: WalkInput) { self.input = input }
 
-    func load(url: URL, into view: SCNView) {
-        guard let scene = try? SCNScene(url: url, options: nil) else { return }
+    func load(urls: [URL], into view: SCNView) {
+        // Junta todas las habitaciones guardadas en una sola escena.
+        let scene = SCNScene()
+        for url in urls {
+            guard let part = try? SCNScene(url: url, options: nil) else { continue }
+            for child in Array(part.rootNode.childNodes) { scene.rootNode.addChildNode(child) }
+        }
+        guard !scene.rootNode.childNodes.isEmpty else { return }
+        cameraNode.removeFromParentNode()
         cameraNode.camera = SCNCamera()
         cameraNode.camera?.fieldOfView = 70
         cameraNode.camera?.zNear = 0.05

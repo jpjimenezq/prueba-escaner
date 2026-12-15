@@ -16,23 +16,36 @@ final class ScanModel: ObservableObject {
 
     func roomDone(_ room: CapturedRoom, error: Error?) {
         isScanning = false
-        if let error { status = "Error: \(error.localizedDescription)"; return }
+        if let error {
+            status = "No se pudo escanear (\(error.localizedDescription)). Mueve el teléfono despacio, con buena luz y sin tapar la cámara; intenta de nuevo."
+            return
+        }
         rooms.append(room)
         status = "Habitaciones escaneadas: \(rooms.count). Escanea otra o guarda la casa."
     }
 
-    func saveHouse(to url: URL) async -> Bool {
+    func saveHouse(store: HouseStore) async -> Bool {
         guard !rooms.isEmpty else { return false }
         isSaving = true; defer { isSaving = false }
+        store.clear()
         do {
-            let builder = StructureBuilder(options: [.beautifyObjects])
-            let structure = try await builder.capturedStructure(from: rooms)
-            try? FileManager.default.removeItem(at: url)
-            try structure.export(to: url, exportOptions: .parametric)
-            status = "Casa guardada. Ve a la pestaña «Recorrer»."
+            // Con varias habitaciones intentamos unirlas en una sola estructura.
+            if rooms.count > 1,
+               let structure = try? await StructureBuilder(options: [.beautifyObjects]).capturedStructure(from: rooms) {
+                try structure.export(to: store.url(0), exportOptions: .parametric)
+                status = "Casa unida y guardada. Ve a la pestaña «Recorrer»."
+            } else {
+                // Una sola habitación, o la unión falló: se guarda cada una por separado.
+                for (i, room) in rooms.enumerated() {
+                    try room.export(to: store.url(i), exportOptions: .parametric)
+                }
+                status = rooms.count > 1
+                    ? "No se pudieron unir; guardé \(rooms.count) habitaciones por separado. Ve a «Recorrer»."
+                    : "Habitación guardada. Ve a la pestaña «Recorrer»."
+            }
             return true
         } catch {
-            status = "No se pudo unir/guardar: \(error.localizedDescription)"
+            status = "No se pudo guardar: \(error.localizedDescription)"
             return false
         }
     }
@@ -66,7 +79,7 @@ struct ScanScreen: View {
                                 .buttonStyle(.borderedProminent)
                             if !model.rooms.isEmpty {
                                 Button(model.isSaving ? "Guardando…" : "Guardar casa (\(model.rooms.count))") {
-                                    Task { if await model.saveHouse(to: store.url) { store.didSave() } }
+                                    Task { if await model.saveHouse(store: store) { store.didSave() } }
                                 }
                                 .buttonStyle(.borderedProminent).tint(.orange).disabled(model.isSaving)
                                 Button("Borrar", role: .destructive) { model.reset() }.buttonStyle(.bordered)
