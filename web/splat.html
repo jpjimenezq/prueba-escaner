@@ -83,8 +83,24 @@ $('file').onchange = e => {
 $('flip').onclick = () => flipped = !flipped;
 $('reset').onclick = () => { pos.set(0,0,0); yaw = pitch = 0; };
 $('fov').oninput = e => { camera.fov = +e.target.value; camera.updateProjectionMatrix(); };
-const src = new URLSearchParams(location.search).get('src');
-if (src) openScene(src, src.split('/').pop(), src.split('.').pop().toLowerCase());
+// ---- parámetros de la URL:  ?src=archivo  &guest=1 (modo huésped)  &flip=1  &fov=100
+const P = new URLSearchParams(location.search);
+if (P.get('flip') === '1') flipped = true;
+if (P.get('fov')) { camera.fov = +P.get('fov'); camera.updateProjectionMatrix(); $('fov').value = camera.fov; }
+if (P.get('guest') === '1') for (const el of document.querySelectorAll('label.btn, #flip')) el.style.display = 'none';
+
+// Si no se indica archivo, abre automáticamente tour.ply / tour.splat / tour.spz / tour.ksplat
+// si existe junto a esta página (así basta con subir tu captura con ese nombre).
+(async () => {
+  let src = P.get('src');
+  if (!src) {
+    for (const ext of ['spz', 'ply', 'splat', 'ksplat']) {
+      try { if ((await fetch('tour.' + ext, {method:'HEAD'})).ok) { src = 'tour.' + ext; break; } } catch {}
+    }
+  }
+  if (src) openScene(src, src.split('/').pop(), src.split('?')[0].split('.').pop().toLowerCase());
+  else msg('Abre una captura con el botón de arriba.');
+})();
 
 // ---- entrada
 const keys = {}, stick = {x:0, y:0};
