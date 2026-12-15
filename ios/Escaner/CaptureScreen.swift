@@ -22,7 +22,7 @@ final class CaptureModel: NSObject, ObservableObject, ARSessionDelegate, ARSCNVi
     private var frameTick = 0
     private let queue = DispatchQueue(label: "keyframes")
     private let ciContext = CIContext()
-    private let maxKeyframes = 220
+    private let maxKeyframes = 300
 
     var isSupported: Bool { ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) }
 
@@ -73,7 +73,7 @@ final class CaptureModel: NSObject, ObservableObject, ARSessionDelegate, ARSCNVi
             let f1 = SIMD3(T.columns.2.x, T.columns.2.y, T.columns.2.z)
             let f0 = SIMD3(last.columns.2.x, last.columns.2.y, last.columns.2.z)
             let angle = acos(max(-1, min(1, simd_dot(f1, f0))))
-            if d < 0.2 && angle < 0.18 { return }      // ~0.2 m o ~10°
+            if d < 0.15 && angle < 0.14 { return }     // ~0.15 m o ~8°
         }
         lastPose = T
         busy = true
@@ -83,7 +83,7 @@ final class CaptureModel: NSObject, ObservableObject, ARSessionDelegate, ARSCNVi
             guard let self else { return }
             defer { self.busy = false }
             let ci = CIImage(cvPixelBuffer: pb)
-            let s = min(1, 1280 / ci.extent.width)
+            let s = min(1, 1600 / ci.extent.width)
             let scaled = ci.transformed(by: CGAffineTransform(scaleX: s, y: s))
             let opts: [CIImageRepresentationOption: Any] = [
                 CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.8

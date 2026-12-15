@@ -1,16 +1,22 @@
 import SwiftUI
 import SceneKit
 
-/// Entrada compartida entre SwiftUI (joystick / gestos) y el render loop de SceneKit.
+/// Entrada compartida entre SwiftUI (joystick / botones) y el render loop de SceneKit.
 final class WalkInput {
     var move = CGVector.zero      // dx = derecha, dy = adelante  (-1...1)
     var lookDelta = CGSize.zero   // puntos arrastrados desde el último frame
+    var vertical: Float = 0       // -1 baja, +1 sube
+    var speed: Float = 1.8        // m/s
+    var collisions = false        // las mallas escaneadas son ruidosas: por defecto se atraviesa todo
+    var resetRequested = false
 }
 
 struct WalkScreen: View {
     @EnvironmentObject var store: HouseStore
     private let input = WalkInput()
-    @State private var fov = 100.0   // grados; más alto = cámara más alejada
+    @State private var fov = 100.0        // grados; más alto = cámara más alejada
+    @State private var speed = 1.8
+    @State private var collide = false
 
     var body: some View {
         if !store.hasModel {
@@ -20,20 +26,44 @@ struct WalkScreen: View {
                     .multilineTextAlignment(.center)
             }.padding()
         } else {
-            ZStack(alignment: .bottomLeading) {
+            ZStack {
                 WalkRepresentable(urls: store.urls, version: store.version, input: input, fov: fov).ignoresSafeArea()
-                Joystick(input: input).padding(.leading, 30).padding(.bottom, 40)
-                VStack(spacing: 2) {
-                    Text("Cámara").font(.caption2).foregroundStyle(.white)
-                    Slider(value: $fov, in: 60...130).frame(width: 140)
-                    HStack { Text("cerca"); Spacer(); Text("lejos") }
-                        .font(.caption2).foregroundStyle(.white.opacity(0.8)).frame(width: 140)
+
+                // Joystick abajo a la izquierda
+                Joystick(input: input)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(.leading, 30).padding(.bottom, 90)
+
+                // Panel abajo a la derecha
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Cámara  (cerca ↔ lejos)").font(.caption2)
+                    Slider(value: $fov, in: 60...130)
+                    Text("Velocidad").font(.caption2)
+                    Slider(value: $speed, in: 0.4...5).onChange(of: speed) { _, v in input.speed = Float(v) }
+                    Toggle("Colisiones", isOn: $collide).font(.caption2)
+                        .onChange(of: collide) { _, v in input.collisions = v }
+                    HStack(spacing: 8) {
+                        holdButton("arrow.down") { input.vertical = $0 ? -1 : 0 }
+                        holdButton("arrow.up") { input.vertical = $0 ? 1 : 0 }
+                        Button("Inicio") { input.resetRequested = true }
+                            .font(.caption).buttonStyle(.bordered).tint(.white)
+                    }
                 }
-                .padding(10).background(.black.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+                .foregroundStyle(.white)
+                .padding(10).frame(width: 170)
+                .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .padding(.trailing, 20).padding(.bottom, 50)
+                .padding(.trailing, 14).padding(.bottom, 90)
             }
         }
+    }
+
+    /// Botón que actúa mientras se mantiene pulsado.
+    private func holdButton(_ icon: String, _ action: @escaping (Bool) -> Void) -> some View {
+        Image(systemName: icon)
+            .frame(width: 44, height: 34)
+            .background(.white.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+            .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, perform: {}, onPressingChanged: action)
     }
 }
 
@@ -100,8 +130,9 @@ final class WalkCoordinator: NSObject, SCNSceneRendererDelegate {
     private let cameraNode = SCNNode()
     private var yaw: Float = 0, pitch: Float = 0
     private var floorY: Float = 0
+    private var startPosition = SCNVector3Zero
     private var lastTime: TimeInterval = 0
-    private let eyeHeight: Float = 1.6, radius: Float = 0.3, speed: Float = 1.6
+    private let eyeHeight: Float = 1.6, radius: Float = 0.3
 
     init(input: WalkInput) { self.input = input }
 
@@ -137,15 +168,16 @@ final class WalkCoordinator: NSObject, SCNSceneRendererDelegate {
         cameraNode.camera?.zNear = 0.05
         scene.rootNode.addChildNode(cameraNode)
 
-        // Empezamos en el centro de la casa, a la altura de los ojos.
+        // Empezamos donde empezó la captura (o en el centro de la casa), a la altura de los ojos.
         let (mn, mx) = scene.rootNode.boundingBox
         if let s = startPos {
             floorY = s.y - 1.4                      // el teléfono iba a ~1.4 m del piso
-            cameraNode.position = s
+            startPosition = s
         } else {
             floorY = mn.y
-            cameraNode.position = SCNVector3((mn.x + mx.x) / 2, floorY + eyeHeight, (mn.z + mx.z) / 2)
+            startPosition = SCNVector3((mn.x + mx.x) / 2, floorY + eyeHeight, (mn.z + mx.z) / 2)
         }
+        cameraNode.position = startPosition
         yaw = 0; pitch = 0
         self.scene = scene
         view.scene = scene
@@ -158,7 +190,7 @@ final class WalkCoordinator: NSObject, SCNSceneRendererDelegate {
         g.setTranslation(.zero, in: g.view)
     }
 
-    // Colisión: rayo horizontal a varias alturas contra la geometría de la casa.
+    // Colisión (opcional): rayo horizontal a varias alturas contra la geometría.
     private func blocked(dx: Float, dz: Float) -> Bool {
         guard let root = scene?.rootNode else { return false }
         let len = hypot(dx, dz); if len == 0 { return false }
@@ -179,16 +211,33 @@ final class WalkCoordinator: NSObject, SCNSceneRendererDelegate {
     func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
         let dt = lastTime == 0 ? 0 : Float(min(time - lastTime, 0.05)); lastTime = time
 
+        if input.resetRequested {
+            input.resetRequested = false
+            cameraNode.position = startPosition
+            yaw = 0; pitch = 0
+        }
+
         yaw -= Float(input.lookDelta.width) * 0.005
-        pitch = max(-1.2, min(1.2, pitch - Float(input.lookDelta.height) * 0.005))
+        pitch = max(-1.4, min(1.4, pitch - Float(input.lookDelta.height) * 0.005))
         input.lookDelta = .zero
         cameraNode.eulerAngles = SCNVector3(pitch, yaw, 0)
+
+        let speed = input.speed
+        // Subir/bajar (solo sin colisiones)
+        if input.vertical != 0 && !input.collisions {
+            cameraNode.position.y += input.vertical * speed * 0.6 * dt
+        }
 
         let f = Float(input.move.dy), r = Float(input.move.dx)
         guard f != 0 || r != 0 else { return }
         let dx = (-sin(yaw) * f + cos(yaw) * r) * speed * dt
         let dz = (-cos(yaw) * f - sin(yaw) * r) * speed * dt
-        if !blocked(dx: dx, dz: 0) { cameraNode.position.x += dx }
-        if !blocked(dx: 0, dz: dz) { cameraNode.position.z += dz }
+        if input.collisions {
+            if !blocked(dx: dx, dz: 0) { cameraNode.position.x += dx }
+            if !blocked(dx: 0, dz: dz) { cameraNode.position.z += dz }
+        } else {
+            cameraNode.position.x += dx
+            cameraNode.position.z += dz
+        }
     }
 }

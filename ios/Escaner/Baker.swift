@@ -20,6 +20,24 @@ struct RawMesh {
 
 enum Baker {
 
+    /// Luminosidad media de una foto (para igualar la exposición entre fotos).
+    static func meanLuma(_ jpeg: Data) -> Float {
+        guard let cg = UIImage(data: jpeg)?.cgImage else { return 128 }
+        let w = 32, h = 24
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        px.withUnsafeMutableBytes { raw in
+            if let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                   space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                ctx.interpolationQuality = .medium
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+        }
+        var sum: Float = 0
+        for i in 0..<(w * h) { sum += 0.299 * Float(px[i * 4]) + 0.587 * Float(px[i * 4 + 1]) + 0.114 * Float(px[i * 4 + 2]) }
+        return max(1, sum / Float(w * h))
+    }
+
     // MARK: - Malla del LiDAR
 
     static func extractMesh(_ anchors: [ARMeshAnchor]) -> RawMesh {
@@ -88,6 +106,11 @@ enum Baker {
         }
         let K = kfs.count
         let positions = mesh.positions, normals = mesh.normals
+
+        // Exposición: acercar cada foto al brillo promedio de todas (menos "parches" claros/oscuros).
+        let lumas = keyframes.map { meanLuma($0.jpeg) }
+        let globalMean = max(1, lumas.reduce(0, +) / Float(lumas.count))
+        let gains: [Float] = lumas.map { min(1.4, max(0.7, globalMean / $0)) }
 
         // 1) elegir foto: primero por REGIONES (bloques de ~0.8 m con la misma orientación),
         //    para que triángulos vecinos usen la misma foto y no haya remiendos.
@@ -169,7 +192,7 @@ enum Baker {
         for t in 0..<n { let k = Int(assign[t]); if k >= 0 { buckets[k].append(Int32(t)) } }
 
         // 2) llenar el atlas foto por foto
-        var atlas = [UInt8](repeating: 90, count: W * H * 4)
+        var atlas = [UInt8](repeating: UInt8(min(255, globalMean)), count: W * H * 4)
         for i in stride(from: 3, to: atlas.count, by: 4) { atlas[i] = 255 }
         let cs = CGColorSpaceCreateDeviceRGB()
         let bitmap = CGImageAlphaInfo.premultipliedLast.rawValue
@@ -188,6 +211,7 @@ enum Baker {
                 let kf = kfs[k]
                 let sx = Float(iw) / kf.w, sy = Float(ih) / kf.h
                 let maxX = Float(iw) - 1.001, maxY = Float(ih) - 1.001
+                let gain = gains[k]
 
                 pix.withUnsafeBufferPointer { src in
                     atlas.withUnsafeMutableBufferPointer { dst in
@@ -218,7 +242,7 @@ enum Baker {
                                             let c11 = Float(src[((y0 + 1) * iw + x0 + 1) * 4 + ch])
                                             let top = c00 + (c10 - c00) * fx
                                             let bot = c01 + (c11 - c01) * fx
-                                            dstBase[o + ch] = UInt8(max(0, min(255, top + (bot - top) * fy)))
+                                            dstBase[o + ch] = UInt8(max(0, min(255, (top + (bot - top) * fy) * gain)))
                                         }
                                     }
                                 }

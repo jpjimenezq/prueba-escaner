@@ -52,12 +52,16 @@ enum PanoBuilder {
         let inv: simd_float4x4          // mundo -> cámara
         let fx: Float, fy: Float, cx: Float, cy: Float
         let w: Int, h: Int
+        let gain: Float                 // corrección de exposición
     }
 
-    /// Para cada dirección de la esfera, busca la foto que mejor la ve y copia su color.
+    /// Para cada dirección de la esfera mezcla (con pesos suaves) las fotos que la ven.
     static func build(shots: [Keyframe], progress: @escaping (Double) -> Void) -> UIImage? {
         let cs = CGColorSpaceCreateDeviceRGB()
         let bitmap = CGImageAlphaInfo.premultipliedLast.rawValue
+        let lumas = shots.map { Baker.meanLuma($0.jpeg) }
+        let mean = max(1, lumas.reduce(0, +) / Float(max(1, lumas.count)))
+
         var cams: [Cam] = []
         var pixs: [[UInt8]] = []
         for (n, k) in shots.enumerated() {
@@ -71,17 +75,19 @@ enum PanoBuilder {
                 }
             }
             let sx = Float(w) / Float(k.width), sy = Float(h) / Float(k.height)
-            cams.append(Cam(inv: k.transform.inverse, fx: k.fx * sx, fy: k.fy * sy, cx: k.cx * sx, cy: k.cy * sy, w: w, h: h))
+            let gain = min(1.4, max(0.7, mean / lumas[n]))
+            cams.append(Cam(inv: k.transform.inverse, fx: k.fx * sx, fy: k.fy * sy, cx: k.cx * sx, cy: k.cy * sy,
+                            w: w, h: h, gain: gain))
             pixs.append(pix)
-            progress(0.2 * Double(n + 1) / Double(shots.count))
+            progress(0.1 * Double(n + 1) / Double(shots.count))
         }
         guard !cams.isEmpty else { return nil }
 
-        let W = 4096, H = 2048
-        var out = [UInt8](repeating: 30, count: W * H * 4)
+        let W = 6144, H = 3072
+        var out = [UInt8](repeating: UInt8(min(255, mean * 0.6)), count: W * H * 4)
         for i in stride(from: 3, to: out.count, by: 4) { out[i] = 255 }
         let camsF = cams, pixsF = pixs
-        let rowsDone = NSLock()
+        let lock = NSLock()
         let finished = UnsafeMutablePointer<Int>.allocate(capacity: 1)
         finished.pointee = 0
         defer { finished.deallocate() }
@@ -94,39 +100,47 @@ enum PanoBuilder {
                 for x in 0..<W {
                     let lon = (Float(x) + 0.5) / Float(W) * 2 * Float.pi - Float.pi
                     let d = SIMD4<Float>(cl * sin(lon), sl, -cl * cos(lon), 0)
-                    var bestZ: Float = 0
-                    var bu: Float = 0, bv: Float = 0
-                    var bi = -1
+                    var acc = SIMD3<Float>(0, 0, 0)
+                    var wsum: Float = 0
                     for i in 0..<camsF.count {
                         let dc = camsF[i].inv * d
                         let z = -dc.z
                         if z <= 0.05 { continue }
                         let u = camsF[i].fx * dc.x / z + camsF[i].cx
                         let v = camsF[i].cy - camsF[i].fy * dc.y / z
-                        if u < 4 || v < 4 || u > Float(camsF[i].w) - 5 || v > Float(camsF[i].h) - 5 { continue }
-                        if z > bestZ { bestZ = z; bi = i; bu = u; bv = v }
-                    }
-                    if bi < 0 { continue }
-                    let sw = camsF[bi].w
-                    let x0 = Int(bu), y0 = Int(bv)
-                    let fx = bu - Float(x0), fy = bv - Float(y0)
-                    let o = (y * W + x) * 4
-                    pixsF[bi].withUnsafeBufferPointer { src in
-                        for ch in 0..<3 {
-                            let c00 = Float(src[(y0 * sw + x0) * 4 + ch])
-                            let c10 = Float(src[(y0 * sw + x0 + 1) * 4 + ch])
-                            let c01 = Float(src[((y0 + 1) * sw + x0) * 4 + ch])
-                            let c11 = Float(src[((y0 + 1) * sw + x0 + 1) * 4 + ch])
-                            let top = c00 + (c10 - c00) * fx, bot = c01 + (c11 - c01) * fx
-                            base[o + ch] = UInt8(max(0, min(255, top + (bot - top) * fy)))
+                        let cw = Float(camsF[i].w), ch = Float(camsF[i].h)
+                        if u < 2 || v < 2 || u > cw - 3 || v > ch - 3 { continue }
+                        // peso: 0 en el borde de la foto, sube suave hacia adentro, y favorece el centro óptico
+                        let edge = min(min(u, cw - u) / cw, min(v, ch - v) / ch)
+                        let wgt = min(1, edge / 0.1) * z * z * z
+                        if wgt <= 0 { continue }
+                        let x0 = Int(u), y0 = Int(v)
+                        let fx = u - Float(x0), fy = v - Float(y0)
+                        let sw = camsF[i].w
+                        pixsF[i].withUnsafeBufferPointer { src in
+                            for ch3 in 0..<3 {
+                                let c00 = Float(src[(y0 * sw + x0) * 4 + ch3])
+                                let c10 = Float(src[(y0 * sw + x0 + 1) * 4 + ch3])
+                                let c01 = Float(src[((y0 + 1) * sw + x0) * 4 + ch3])
+                                let c11 = Float(src[((y0 + 1) * sw + x0 + 1) * 4 + ch3])
+                                let top = c00 + (c10 - c00) * fx, bot = c01 + (c11 - c01) * fx
+                                acc[ch3] += (top + (bot - top) * fy) * camsF[i].gain * wgt
+                            }
                         }
+                        wsum += wgt
+                    }
+                    if wsum > 0 {
+                        let o = (y * W + x) * 4
+                        base[o] = UInt8(max(0, min(255, acc.x / wsum)))
+                        base[o + 1] = UInt8(max(0, min(255, acc.y / wsum)))
+                        base[o + 2] = UInt8(max(0, min(255, acc.z / wsum)))
                     }
                 }
-                rowsDone.lock()
+                lock.lock()
                 finished.pointee += 1
                 let f = finished.pointee
-                rowsDone.unlock()
-                if f % 128 == 0 { progress(0.2 + 0.75 * Double(f) / Double(H)) }
+                lock.unlock()
+                if f % 128 == 0 { progress(0.1 + 0.88 * Double(f) / Double(H)) }
             }
         }
 
@@ -336,6 +350,7 @@ final class PanoViewCoordinator: NSObject {
     private var store: PanoStore?
     private var currentID: String?
     private var cache: [String: UIImage] = [:]
+    private var switching = false
 
     override init() {
         super.init()
@@ -389,6 +404,8 @@ final class PanoViewCoordinator: NSObject {
         return geo
     }
 
+    var onMoveRequest: ((Float) -> Void)?
+
     func update(spots: [PanoSpot], store: PanoStore) {
         self.store = store
         let changed = spots.map(\.id) != self.spots.map(\.id)
@@ -405,6 +422,34 @@ final class PanoViewCoordinator: NSObject {
         return img
     }
 
+    /// Salta a otro punto con un fundido corto (conserva hacia dónde miras).
+    private func go(to id: String) {
+        guard !switching, id != currentID else { return }
+        switching = true
+        let fadeOut = SCNAction.fadeOpacity(to: 0.0, duration: 0.12)
+        let swap = SCNAction.run { [weak self] _ in DispatchQueue.main.async { self?.show(id) } }
+        let fadeIn = SCNAction.fadeOpacity(to: 1.0, duration: 0.2)
+        let done = SCNAction.run { [weak self] _ in self?.switching = false }
+        sphereNode.runAction(.sequence([fadeOut, swap, fadeIn, done]))
+    }
+
+    /// Avanza (+1) o retrocede (-1) al punto más alineado con hacia dónde miras.
+    func move(_ sign: Float) {
+        guard let id = currentID, let cur = spots.first(where: { $0.id == id }) else { return }
+        let hx = -sin(yaw) * sign, hz = -cos(yaw) * sign
+        var best: (String, Float)?
+        for o in spots where o.id != id {
+            let dx = o.x - cur.x, dz = o.z - cur.z
+            let dist = hypot(dx, dz)
+            if dist < 0.2 || dist > 15 { continue }
+            let align = (dx * hx + dz * hz) / dist
+            if align < 0.35 { continue }
+            let score = align / (1 + 0.15 * dist)
+            if best == nil || score > best!.1 { best = (o.id, score) }
+        }
+        if let b = best { go(to: b.0) }
+    }
+
     private func show(_ id: String) {
         guard let img = image(id), let spot = spots.first(where: { $0.id == id }) else { return }
         currentID = id
@@ -418,15 +463,15 @@ final class PanoViewCoordinator: NSObject {
                 let dx = o.x - spot.x, dz = o.z - spot.z
                 return (o, dx, dz, hypot(dx, dz))
             }
-            .filter { $0.3 > 0.3 && $0.3 < 10 }
+            .filter { $0.3 > 0.3 && $0.3 < 15 }
         for (o, dx, dz, dist) in others {
-            let node = SCNNode(geometry: SCNSphere(radius: 0.28))
+            let node = SCNNode(geometry: SCNSphere(radius: 0.4))
             let m = SCNMaterial()
             m.diffuse.contents = UIColor.white.withAlphaComponent(0.8)
             m.lightingModel = .constant
             m.readsFromDepthBuffer = false
             node.geometry?.firstMaterial = m
-            node.position = SCNVector3(dx / dist * 3, -1.3, dz / dist * 3)
+            node.position = SCNVector3(dx / dist * 3.5, -1.2, dz / dist * 3.5)
             node.name = "hot:\(o.id)"
             node.renderingOrder = 10
             let pulse = SCNAction.sequence([.scale(to: 1.25, duration: 0.7), .scale(to: 1.0, duration: 0.7)])
@@ -455,19 +500,27 @@ final class PanoViewCoordinator: NSObject {
         for h in hits {
             var n: SCNNode? = h.node
             while let node = n {
-                if let name = node.name, name.hasPrefix("hot:") { show(String(name.dropFirst(4))); return }
+                if let name = node.name, name.hasPrefix("hot:") { go(to: String(name.dropFirst(4))); return }
                 n = node.parent
             }
         }
     }
 }
 
+/// Puente para que los botones de SwiftUI muevan el visor.
+final class PanoNav: ObservableObject {
+    var move: (Float) -> Void = { _ in }
+}
+
 struct PanoSceneView: UIViewRepresentable {
     @EnvironmentObject var panos: PanoStore
+    let nav: PanoNav
     func makeCoordinator() -> PanoViewCoordinator { PanoViewCoordinator() }
     func makeUIView(context: Context) -> SCNView {
-        context.coordinator.update(spots: panos.spots, store: panos)
-        return context.coordinator.view
+        let c = context.coordinator
+        nav.move = { [weak c] sign in c?.move(sign) }
+        c.update(spots: panos.spots, store: panos)
+        return c.view
     }
     func updateUIView(_ uiView: SCNView, context: Context) {
         context.coordinator.update(spots: panos.spots, store: panos)
@@ -476,6 +529,7 @@ struct PanoSceneView: UIViewRepresentable {
 
 struct PanoViewerScreen: View {
     @EnvironmentObject var panos: PanoStore
+    @StateObject private var nav = PanoNav()
     var body: some View {
         if panos.spots.isEmpty {
             VStack(spacing: 10) {
@@ -484,11 +538,15 @@ struct PanoViewerScreen: View {
             }.padding()
         } else {
             ZStack(alignment: .bottom) {
-                PanoSceneView().ignoresSafeArea()
-                VStack(spacing: 6) {
-                    Text("Arrastra para mirar · pellizca para zoom · toca las bolitas blancas para moverte")
+                PanoSceneView(nav: nav).ignoresSafeArea()
+                VStack(spacing: 8) {
+                    Text("Arrastra para mirar · pellizca para zoom · toca una bolita blanca o usa los botones para moverte")
                         .font(.caption).multilineTextAlignment(.center).padding(8)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    HStack(spacing: 14) {
+                        Button { nav.move(-1) } label: { Label("Atrás", systemImage: "arrow.down") }
+                        Button { nav.move(1) } label: { Label("Avanzar", systemImage: "arrow.up") }
+                    }.buttonStyle(.borderedProminent)
                     Button("Borrar todos los puntos", role: .destructive) { panos.removeAll() }
                         .font(.caption).buttonStyle(.bordered)
                 }.padding(.bottom, 80)
