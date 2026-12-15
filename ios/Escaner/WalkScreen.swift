@@ -123,6 +123,10 @@ final class WalkCoordinator: NSObject, SCNSceneRendererDelegate {
                 if c is UIImage || c is URL || c is String {
                     m.lightingModel = .constant
                     m.isDoubleSided = true
+                    // El atlas tiene parches diminutos: sin mipmaps para que no se mezclen los colores.
+                    m.diffuse.mipFilter = .none
+                    m.diffuse.minificationFilter = .linear
+                    m.diffuse.magnificationFilter = .linear
                 }
             }
         }

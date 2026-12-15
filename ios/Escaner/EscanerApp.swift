@@ -3,14 +3,17 @@ import SwiftUI
 @main
 struct EscanerApp: App {
     @StateObject private var store = HouseStore()
+    @StateObject private var panos = PanoStore()
     var body: some Scene {
         WindowGroup {
             TabView(selection: $store.tab) {
+                PanoScreen().tag(3).tabItem { Label("360°", systemImage: "globe") }
                 CaptureScreen().tag(0).tabItem { Label("Capturar", systemImage: "camera.viewfinder") }
                 ScanScreen().tag(1).tabItem { Label("Planos", systemImage: "square.split.bottomrightquarter") }
                 WalkScreen().tag(2).tabItem { Label("Recorrer", systemImage: "figure.walk") }
             }
             .environmentObject(store)
+            .environmentObject(panos)
         }
     }
 }

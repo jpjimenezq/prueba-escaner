@@ -27,6 +27,9 @@ Elige tu iPhone, configura tu Team en *Signing* y ejecuta.
 
 Uso: pestaña **Escanear** → «Escanear habitación», camina despacio → «Terminar habitación» → repite por cada cuarto → «Guardar casa». Luego pestaña **Recorrer**.
 
+## Modo 360° tipo Street View (pestaña 360°)
+Te paras en un punto, sostienes el iPhone en vertical y apuntas a ~25 bolitas blancas que se ponen verdes al capturarse (auto-captura con ARKit). `PanoBuilder` proyecta cada dirección de la esfera en la foto que mejor la ve y genera una imagen equirectangular 4096×2048. Cada punto guarda su posición en el mundo de ARKit; en «Ver» arrastras para mirar y tocas las bolitas blancas del piso para saltar a otro punto. Mantén la app abierta entre puntos (la sesión de AR define las posiciones).
+
 ## Captura "literal" dentro de la app (pestaña Capturar)
 ARKit arma la malla con el LiDAR mientras guarda fotos clave de la cámara (cada ~0.2 m o ~10°). Al terminar, `Baker.swift` elige para cada triángulo la mejor foto y copia sus colores a un atlas de textura (parche de hasta 8×8 texels por triángulo), y guarda `Real_0.usdz`. La pestaña Recorrer lo abre sin iluminación (se ve como la foto). Todo en el iPhone, sin exportar nada.
 Límites: la calidad depende de la malla del LiDAR (alcance ~5 m, huecos en vidrio/espejos/superficies oscuras); no hay corrección de exposición entre fotos ni oclusión, así que puede haber parches de color o "fantasmas" en esquinas. Calidad menor que un splat gaussiano.

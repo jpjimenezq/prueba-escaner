@@ -89,7 +89,65 @@ enum Baker {
         let K = kfs.count
         let positions = mesh.positions, normals = mesh.normals
 
-        // 1) mejor foto por triángulo
+        // 1) elegir foto: primero por REGIONES (bloques de ~0.8 m con la misma orientación),
+        //    para que triángulos vecinos usen la misma foto y no haya remiendos.
+        var censM = [SIMD3<Float>](repeating: .zero, count: n)
+        var nrmsM = [SIMD3<Float>](repeating: SIMD3<Float>(0, 1, 0), count: n)
+        for t in 0..<n {
+            let a = positions[3 * t], b = positions[3 * t + 1], c = positions[3 * t + 2]
+            censM[t] = (a + b + c) / 3
+            var nr = normals[3 * t] + normals[3 * t + 1] + normals[3 * t + 2]
+            if simd_length(nr) < 1e-6 { nr = simd_cross(b - a, c - a) }
+            let l = simd_length(nr)
+            nrmsM[t] = l > 1e-9 ? nr / l : SIMD3<Float>(0, 1, 0)
+        }
+        let cens = censM, nrms = nrmsM
+
+        // puntaje de la foto k para el triángulo t (0 = no lo ve)
+        func score(_ t: Int, _ k: Int) -> Float {
+            let kf = kfs[k], cen = cens[t]
+            let pc = kf.inv * SIMD4<Float>(cen.x, cen.y, cen.z, 1)
+            let z = -pc.z
+            if z < 0.15 || z > 8 { return 0 }
+            let u = kf.fx * pc.x / z + kf.cx
+            let v = kf.cy - kf.fy * pc.y / z
+            if u < 16 || u > kf.w - 16 || v < 16 || v > kf.h - 16 { return 0 }
+            let cosA = abs(simd_dot(nrms[t], simd_normalize(kf.pos - cen)))
+            if cosA < 0.15 { return 0 }
+            let rx = abs(u / kf.w - 0.5) * 2, ry = abs(v / kf.h - 0.5) * 2
+            return cosA / (0.5 + z * 0.35) * (1 - 0.5 * max(rx, ry))
+        }
+
+        struct RKey: Hashable { var x: Int32, y: Int32, z: Int32, d: Int32 }
+        var regionIndex = [RKey: Int32]()
+        var regionTris = [[Int32]]()
+        var regionOf = [Int32](repeating: 0, count: n)
+        for t in 0..<n {
+            let c = cens[t], nn = nrms[t]
+            let ax = abs(nn.x) > abs(nn.y) ? (abs(nn.x) > abs(nn.z) ? 0 : 2) : (abs(nn.y) > abs(nn.z) ? 1 : 2)
+            let sign: Int32 = nn[ax] >= 0 ? 1 : 0
+            let key = RKey(x: Int32(floor(c.x / 0.8)), y: Int32(floor(c.y / 0.8)),
+                           z: Int32(floor(c.z / 0.8)), d: Int32(ax) * 2 + sign)
+            if let r = regionIndex[key] { regionTris[Int(r)].append(Int32(t)); regionOf[t] = r }
+            else { let r = Int32(regionTris.count); regionIndex[key] = r; regionTris.append([Int32(t)]); regionOf[t] = r }
+        }
+        let R = regionTris.count
+        let regionTrisF = regionTris, regionOfF = regionOf
+        var regionBest = [Int16](repeating: -1, count: R)
+        regionBest.withUnsafeMutableBufferPointer { out in
+            let base = out.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: R) { r in
+                var totals = [Float](repeating: 0, count: K)
+                for t in regionTrisF[r] { for k in 0..<K { totals[k] += score(Int(t), k) } }
+                var bk = -1; var bv: Float = 0
+                for k in 0..<K where totals[k] > bv { bv = totals[k]; bk = k }
+                base[r] = Int16(bk)
+            }
+        }
+        let regionBestF = regionBest
+        progress(0.15)
+
+        // 2) cada triángulo usa la foto de su región si la ve; si no, su mejor foto propia
         var assign = [Int16](repeating: -1, count: n)
         assign.withUnsafeMutableBufferPointer { out in
             let outBase = out.baseAddress!
@@ -97,30 +155,10 @@ enum Baker {
             let chunks = (n + chunk - 1) / chunk
             DispatchQueue.concurrentPerform(iterations: chunks) { ci in
                 for t in (ci * chunk)..<min(n, (ci + 1) * chunk) {
-                    let a = positions[3 * t], b = positions[3 * t + 1], c = positions[3 * t + 2]
-                    let cen = (a + b + c) / 3
-                    var nrm = normals[3 * t] + normals[3 * t + 1] + normals[3 * t + 2]
-                    if simd_length(nrm) < 1e-6 { nrm = simd_cross(b - a, c - a) }
-                    let nl = simd_length(nrm)
-                    if nl < 1e-9 { continue }
-                    nrm /= nl
-                    var best = -1
-                    var bestScore: Float = 0
-                    for k in 0..<K {
-                        let kf = kfs[k]
-                        let pc = kf.inv * SIMD4<Float>(cen.x, cen.y, cen.z, 1)
-                        let z = -pc.z
-                        if z < 0.15 || z > 8 { continue }
-                        let u = kf.fx * pc.x / z + kf.cx
-                        let v = kf.cy - kf.fy * pc.y / z
-                        if u < 16 || u > kf.w - 16 || v < 16 || v > kf.h - 16 { continue }
-                        let toCam = simd_normalize(kf.pos - cen)
-                        let cosA = abs(simd_dot(nrm, toCam))
-                        if cosA < 0.15 { continue }
-                        let rx = abs(u / kf.w - 0.5) * 2, ry = abs(v / kf.h - 0.5) * 2
-                        let score = cosA / (0.5 + z * 0.35) * (1 - 0.5 * max(rx, ry))
-                        if score > bestScore { bestScore = score; best = k }
-                    }
+                    let rk = Int(regionBestF[Int(regionOfF[t])])
+                    if rk >= 0 && score(t, rk) > 0 { outBase[t] = Int16(rk); continue }
+                    var best = -1; var bestScore: Float = 0
+                    for k in 0..<K { let sc = score(t, k); if sc > bestScore { bestScore = sc; best = k } }
                     outBase[t] = Int16(best)
                 }
             }
@@ -208,9 +246,9 @@ enum Baker {
         for t in 0..<n {
             for q in 0..<3 { let p = positions[3 * t + q]; verts.append(SCNVector3(p.x, p.y, p.z)) }
             let ox = Float((t % cpr) * P), oy = Float((t / cpr) * P)
-            uvs.append(CGPoint(x: CGFloat((ox + 0.5) / fw),      y: CGFloat(1 - (oy + 0.5) / fh)))
-            uvs.append(CGPoint(x: CGFloat((ox + pf - 0.5) / fw), y: CGFloat(1 - (oy + 0.5) / fh)))
-            uvs.append(CGPoint(x: CGFloat((ox + 0.5) / fw),      y: CGFloat(1 - (oy + pf - 0.5) / fh)))
+            uvs.append(CGPoint(x: CGFloat((ox + 0.5) / fw),      y: CGFloat((oy + 0.5) / fh)))
+            uvs.append(CGPoint(x: CGFloat((ox + pf - 0.5) / fw), y: CGFloat((oy + 0.5) / fh)))
+            uvs.append(CGPoint(x: CGFloat((ox + 0.5) / fw),      y: CGFloat((oy + pf - 0.5) / fh)))
         }
         let geo = SCNGeometry(
             sources: [SCNGeometrySource(vertices: verts), SCNGeometrySource(textureCoordinates: uvs)],
