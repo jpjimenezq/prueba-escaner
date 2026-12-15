@@ -1,0 +1,37 @@
+name: Build iOS (.ipa sin firmar)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar XcodeGen y generar proyecto
+        run: |
+          brew install xcodegen
+          cd ios
+          xcodegen
+
+      - name: Compilar para iPhone (sin firmar)
+        run: |
+          cd ios
+          xcodebuild -project Escaner.xcodeproj -scheme Escaner \
+            -sdk iphoneos -configuration Release -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Empaquetar .ipa
+        run: |
+          cd ios
+          mkdir Payload
+          cp -r build/Build/Products/Release-iphoneos/Escaner.app Payload/
+          zip -qr Escaner.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Escaner-ipa
+          path: ios/Escaner.ipa

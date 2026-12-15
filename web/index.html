@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Recorrido 3D de la casa</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#111;font-family:system-ui,sans-serif;color:#fff}
+  canvas{display:block;touch-action:none}
+  #hud{position:fixed;top:10px;left:10px;right:10px;display:flex;gap:8px;align-items:flex-start;pointer-events:none}
+  #hud>*{pointer-events:auto}
+  .card{background:rgba(0,0,0,.55);backdrop-filter:blur(6px);border-radius:12px;padding:8px 12px;font-size:13px;line-height:1.4}
+  button,label.btn{background:#2f7cf6;color:#fff;border:0;border-radius:10px;padding:9px 14px;font-size:14px;cursor:pointer}
+  #stick{position:fixed;left:28px;bottom:36px;width:130px;height:130px;border-radius:50%;background:rgba(255,255,255,.15);border:2px solid rgba(255,255,255,.35);touch-action:none;display:none}
+  #knob{position:absolute;left:45px;top:45px;width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.7)}
+  #msg{position:fixed;bottom:12px;right:12px;font-size:12px;opacity:.7}
+  body.touch #stick{display:block}
+  body.touch .desk{display:none}
+</style>
+<script type="importmap">
+{"imports":{
+  "three":"./lib/three.module.js",
+  "three/addons/":"./lib/addons/"
+}}
+</script>
+</head>
+<body>
+<div id="hud">
+  <div class="card"><b>Recorrido 3D</b><br>
+    <span class="desk">WASD / flechas para caminar · arrastra con el mouse para mirar</span>
+    <span class="mob" style="display:none">Joystick para caminar · arrastra para mirar</span>
+  </div>
+  <label class="btn">Cargar modelo (.glb / .usdz)<input id="file" type="file" accept=".glb,.gltf,.usdz" hidden></label>
+  <button id="demo">Casa demo</button>
+</div>
+<div id="stick"><div id="knob"></div></div>
+<div id="msg"></div>
+
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {USDZLoader} from 'three/addons/loaders/USDZLoader.js';
+
+const isTouch = matchMedia('(pointer:coarse)').matches;
+if (isTouch) { document.body.classList.add('touch'); document.querySelector('.mob').style.display=''; }
+const msg = t => document.getElementById('msg').textContent = t || '';
+
+// ---------- escena ----------
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1b1f27);
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.05, 200);
+camera.rotation.order = 'YXZ';
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); });
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x555566, 1.1));
+let world = new THREE.Group(); scene.add(world);
+let collidables = [];
+let floorY = 0;
+const pos = new THREE.Vector3();
+let yaw = 0, pitch = 0;
+
+// ---------- casa demo ----------
+function buildDemo() {
+  const g = new THREE.Group(), col = [];
+  const mat = c => new THREE.MeshStandardMaterial({color:c, roughness:.9});
+  const box = (w,h,d,x,y,z,c,collide=true) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat(c));
+    m.position.set(x,y,z); g.add(m); if (collide) col.push(m); return m;
+  };
+  const H = 2.6, T = .15, WALL = 0xf1ece4;
+  // pared alineada a un eje; doors = [[desde, ancho], ...] relativo al inicio
+  function wall(x1,z1,x2,z2,doors=[]) {
+    const horiz = z1 === z2, len = horiz ? x2-x1 : z2-z1, start = horiz ? x1 : z1;
+    const put = (a,l,y,h) => horiz ? box(l,h,T,start+a+l/2,y,z1,WALL) : box(T,h,l,x1,y,start+a+l/2,WALL);
+    let cur = 0;
+    for (const [s,w] of [...doors].sort((a,b)=>a[0]-b[0])) {
+      if (s > cur) put(cur, s-cur, H/2, H);
+      put(s, w, 2.1+(H-2.1)/2, H-2.1);           // dintel
+      cur = s + w;
+    }
+    if (cur < len) put(cur, len-cur, H/2, H);
+  }
+  wall(0,0,10,0); wall(0,8,10,8,[[2,1.1]]); wall(0,0,0,8); wall(10,0,10,8);
+  wall(5,0,5,8,[[3,1]]); wall(5,5,10,5,[[2,1]]);
+  // pisos y techo
+  const plane = (w,d,x,z,c,y,rot) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w,d), mat(c)); m.rotation.x = rot; m.position.set(x,y,z); g.add(m); };
+  plane(5,8,2.5,4,0xc9a67a,0,-Math.PI/2);
+  plane(5,5,7.5,2.5,0xb08968,0,-Math.PI/2);
+  plane(5,3,7.5,6.5,0xd9dde0,0,-Math.PI/2);
+  plane(10,8,5,4,0xffffff,H,Math.PI/2);
+  // muebles
+  box(2.1,.45,.9, 2.5,.225,7.2, 0x4c6a92);      // sofá
+  box(.9,.5,.9, 2.5,.25,3.2, 0x8a5a3c);         // mesa
+  box(1.6,.5,2.0, 8.4,.25,1.2, 0xe6d5c3);       // cama
+  box(1.4,2.0,.55, 6.2,1.0,.4, 0x6b4f3a);       // armario
+  box(3.0,.9,.6, 7.5,.45,7.6, 0xdedede);        // cocina
+  box(1.8,.5,.4, .35,.25,3.5, 0x2b2b2b);        // mueble TV
+  // luces por habitación
+  for (const [x,z] of [[2.5,4],[7.5,2.5],[7.5,6.5]]) { const l = new THREE.PointLight(0xfff1dd, 7, 9); l.position.set(x,2.3,z); g.add(l); }
+  return {group:g, col, start:new THREE.Vector3(2.5,0,6)};
+}
+
+// ---------- cargar modelo ----------
+function setWorld(group, col, start, y0) {
+  scene.remove(world); world = group; scene.add(world);
+  collidables = col; floorY = y0; pos.set(start.x, y0 + 1.6, start.z); yaw = 0; pitch = 0;
+}
+function fromModel(obj) {
+  const col = [];
+  obj.traverse(o => { if (o.isMesh) { col.push(o); (Array.isArray(o.material)?o.material:[o.material]).forEach(m => m.side = THREE.DoubleSide); } });
+  const bb = new THREE.Box3().setFromObject(obj), c = bb.getCenter(new THREE.Vector3());
+  const g = new THREE.Group(); g.add(obj);
+  const l = new THREE.DirectionalLight(0xffffff, 1.2); l.position.set(3,8,4); g.add(l);
+  setWorld(g, col, c, bb.min.y);
+}
+function loadDemo() { const d = buildDemo(); setWorld(d.group, d.col, d.start, 0); msg('Casa demo'); }
+document.getElementById('demo').onclick = loadDemo;
+document.getElementById('file').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const url = URL.createObjectURL(f), ext = f.name.split('.').pop().toLowerCase();
+  msg('Cargando ' + f.name + '…');
+  try {
+    if (ext === 'usdz') fromModel(await new USDZLoader().loadAsync(url));
+    else fromModel((await new GLTFLoader().loadAsync(url)).scene);
+    msg(f.name);
+  } catch (err) { console.error(err); msg('No se pudo cargar: ' + err.message + ' (prueba convertirlo a .glb)'); }
+};
+
+// ---------- controles ----------
+const keys = {};
+addEventListener('keydown', e => keys[e.code] = true);
+addEventListener('keyup', e => keys[e.code] = false);
+const stick = {x:0, y:0};
+let look = null;
+renderer.domElement.addEventListener('pointerdown', e => { look = {id:e.pointerId, x:e.clientX, y:e.clientY}; renderer.domElement.setPointerCapture(e.pointerId); });
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!look || look.id !== e.pointerId) return;
+  yaw -= (e.clientX - look.x) * .005;
+  pitch = Math.max(-1.3, Math.min(1.3, pitch - (e.clientY - look.y) * .005));
+  look.x = e.clientX; look.y = e.clientY;
+});
+const endLook = e => { if (look && look.id === e.pointerId) look = null; };
+renderer.domElement.addEventListener('pointerup', endLook);
+renderer.domElement.addEventListener('pointercancel', endLook);
+
+const stickEl = document.getElementById('stick'), knob = document.getElementById('knob');
+let stickId = null;
+function moveStick(e) {
+  const r = stickEl.getBoundingClientRect(), R = r.width/2;
+  let dx = e.clientX - (r.left+R), dy = e.clientY - (r.top+R);
+  const d = Math.hypot(dx,dy); if (d > R) { dx *= R/d; dy *= R/d; }
+  knob.style.left = (R-20+dx)+'px'; knob.style.top = (R-20+dy)+'px';
+  stick.x = dx/R; stick.y = -dy/R;
+}
+stickEl.addEventListener('pointerdown', e => { stickId = e.pointerId; stickEl.setPointerCapture(e.pointerId); moveStick(e); });
+stickEl.addEventListener('pointermove', e => { if (e.pointerId === stickId) moveStick(e); });
+const endStick = e => { if (e.pointerId !== stickId) return; stickId = null; stick.x = stick.y = 0; knob.style.left = knob.style.top = '45px'; };
+stickEl.addEventListener('pointerup', endStick); stickEl.addEventListener('pointercancel', endStick);
+
+// ---------- colisiones simples: rayos horizontales a varias alturas ----------
+const ray = new THREE.Raycaster(), RADIUS = .3;
+function blocked(dir, dist) {
+  for (const h of [.3, 1.0, 1.5]) {
+    ray.set(new THREE.Vector3(pos.x, floorY + h, pos.z), dir);
+    ray.far = dist + RADIUS;
+    if (ray.intersectObjects(collidables, false).length) return true;
+  }
+  return false;
+}
+function step(dx, dz) {
+  if (dx && !blocked(new THREE.Vector3(Math.sign(dx),0,0), Math.abs(dx))) pos.x += dx;
+  if (dz && !blocked(new THREE.Vector3(0,0,Math.sign(dz)), Math.abs(dz))) pos.z += dz;
+}
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), .05), speed = 2.0;
+  let f = stick.y, r = stick.x;
+  if (keys.KeyW || keys.ArrowUp) f += 1;
+  if (keys.KeyS || keys.ArrowDown) f -= 1;
+  if (keys.KeyD || keys.ArrowRight) r += 1;
+  if (keys.KeyA || keys.ArrowLeft) r -= 1;
+  if (keys.KeyQ) yaw += 1.6*dt; if (keys.KeyE) yaw -= 1.6*dt;
+  const len = Math.hypot(f,r); if (len > 1) { f /= len; r /= len; }
+  const sx = Math.sin(yaw), cz = Math.cos(yaw);
+  step((-sx*f + cz*r) * speed * dt, (-cz*f - sx*r) * speed * dt);
+  camera.position.copy(pos); camera.rotation.set(pitch, yaw, 0);
+  renderer.render(scene, camera);
+});
+loadDemo();
+</script>
+</body>
+</html>

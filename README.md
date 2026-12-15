@@ -1,0 +1,44 @@
+# Escáner de casa + recorrido (prototipo)
+
+Dos piezas:
+
+| Carpeta | Qué es | Dónde corre |
+|---|---|---|
+| `ios/` | App nativa: escanea con LiDAR (RoomPlan), une habitaciones en una casa, y permite caminar dentro (joystick + mirar arrastrando, con colisiones) | iPhone Pro (LiDAR), iOS 17+ |
+| `web/index.html` | Visor de recorrido en el navegador. Trae una casa demo y carga `.glb` / `.usdz` | Cualquier navegador |
+
+## Probar el visor web (ya, sin Mac)
+Abre `web/index.html` con un servidor local, por ejemplo:
+```
+cd web
+python -m http.server 8080
+```
+y entra a `http://localhost:8080`. WASD/flechas = caminar, arrastrar = mirar. En el celular aparece un joystick.
+
+## Compilar la app iOS (requiere Mac con Xcode 15+)
+RoomPlan solo funciona en un iPhone físico con LiDAR (no en simulador) y no se puede compilar desde Windows.
+```
+brew install xcodegen
+cd ios
+xcodegen        # genera Escaner.xcodeproj
+open Escaner.xcodeproj
+```
+Elige tu iPhone, configura tu Team en *Signing* y ejecuta.
+
+Uso: pestaña **Escanear** → «Escanear habitación», camina despacio → «Terminar habitación» → repite por cada cuarto → «Guardar casa». Luego pestaña **Recorrer**.
+
+## Probar en el iPhone SIN Mac (GitHub Actions + Sideloadly)
+1. Crea un repositorio **privado** en GitHub y sube esta carpeta (incluye `.github/workflows/build-ios.yml`).
+2. En GitHub: pestaña **Actions** → «Build iOS» → cuando termine (~5-10 min), descarga el artefacto `Escaner-ipa` y descomprímelo para obtener `Escaner.ipa`.
+3. En Windows instala **Sideloadly** (sideloadly.io) e iTunes/Apple Devices. Conecta el iPhone por cable, arrastra el `.ipa`, entra con tu Apple ID gratis y pulsa Start.
+4. En el iPhone: Ajustes › General › VPN y gestión de dispositivos › confía en tu Apple ID. En Ajustes › Privacidad › Modo desarrollador, actívalo.
+5. La app firmada con Apple ID gratis caduca a los 7 días (se vuelve a instalar igual).
+
+Si la compilación falla en Actions, copia el error del log y lo corrijo (el código aún no se ha compilado en una Mac).
+
+## Límites del prototipo
+- RoomPlan genera un modelo **paramétrico** (paredes, puertas, ventanas, muebles como cajas), no una malla con texturas fotorrealistas. Para eso haría falta ObjectCapture / Gaussian Splatting / mallas ARKit.
+- La unión de habitaciones depende de que la sesión de AR no se pierda entre cuartos; escanea con cuartos contiguos y sin apagar la app.
+- El visor web usa `USDZLoader` de three.js, que es limitado; si un USDZ no carga, conviértelo a `.glb` (Blender, o Reality Converter).
+- Colisiones: rayos horizontales simples, sin escaleras ni gravedad.
+- No hay persistencia de varias casas, ni compartir, ni exportar desde la app (el archivo queda en Documents/Casa.usdz, visible en la app Archivos si activas `UIFileSharingEnabled`).
