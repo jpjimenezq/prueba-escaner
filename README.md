@@ -27,6 +27,10 @@ Elige tu iPhone, configura tu Team en *Signing* y ejecuta.
 
 Uso: pestaña **Escanear** → «Escanear habitación», camina despacio → «Terminar habitación» → repite por cada cuarto → «Guardar casa». Luego pestaña **Recorrer**.
 
+## Recorrido fotorrealista (`web/splat.html`)
+Abre capturas de Gaussian Splatting (`.ply`, `.splat`, `.spz`, `.ksplat`) hechas con una app de captura (Scaniverse, Polycam, Luma…) y las recorre con joystick/WASD, con deslizador de cámara (cerca ↔ lejos) y velocidad. `web/sample/room.splat` es una habitación sintética de prueba (`splat.html?src=sample/room.splat`).
+Para usarlo en el celular: en GitHub › Settings › Pages › Deploy from branch `main` / root, y abre `https://<usuario>.github.io/<repo>/web/splat.html`.
+
 ## Probar en el iPhone SIN Mac (GitHub Actions + Sideloadly)
 1. Crea un repositorio **privado** en GitHub y sube esta carpeta (incluye `.github/workflows/build-ios.yml`).
 2. En GitHub: pestaña **Actions** → «Build iOS» → cuando termine (~5-10 min), descarga el artefacto `Escaner-ipa` y descomprímelo para obtener `Escaner.ipa`.

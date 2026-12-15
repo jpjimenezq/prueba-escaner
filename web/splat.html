@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Recorrido fotorrealista (Gaussian Splatting)</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:system-ui,sans-serif;color:#fff;-webkit-user-select:none;user-select:none}
+  canvas{display:block;touch-action:none}
+  #hud{position:fixed;top:10px;left:10px;right:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;pointer-events:none}
+  #hud>*{pointer-events:auto}
+  .card{background:rgba(0,0,0,.6);border-radius:12px;padding:8px 12px;font-size:13px;line-height:1.4}
+  button,label.btn{background:#2f7cf6;color:#fff;border:0;border-radius:10px;padding:10px 14px;font-size:14px;cursor:pointer}
+  button.alt{background:#3a414c}
+  #stick{position:fixed;left:26px;bottom:40px;width:130px;height:130px;border-radius:50%;background:rgba(255,255,255,.15);border:2px solid rgba(255,255,255,.35);touch-action:none;display:none}
+  #knob{position:absolute;left:45px;top:45px;width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.75)}
+  #panel{position:fixed;right:12px;bottom:34px;display:flex;flex-direction:column;gap:8px;background:rgba(0,0,0,.5);padding:10px;border-radius:12px;font-size:12px;width:150px}
+  #panel input[type=range]{width:100%}
+  #updown{display:flex;gap:6px} #updown button{flex:1;padding:8px}
+  #msg{position:fixed;bottom:8px;left:12px;font-size:12px;opacity:.8}
+  body.touch #stick{display:block} body.touch .desk{display:none}
+  .mob{display:none} body.touch .mob{display:inline}
+</style>
+<script type="importmap">{"imports":{"three":"./lib/three.module.js"}}</script>
+</head>
+<body>
+<div id="hud">
+  <div class="card"><b>Recorrido fotorrealista</b><br>
+    <span class="desk">WASD: caminar · arrastra: mirar · R/F: subir/bajar</span>
+    <span class="mob">Joystick: caminar · arrastra: mirar</span></div>
+  <label class="btn">Abrir captura (.ply / .splat / .spz / .ksplat)<input id="file" type="file" hidden></label>
+  <button id="flip" class="alt">Voltear (si se ve al revés)</button>
+  <button id="reset" class="alt">Volver al inicio</button>
+</div>
+<div id="stick"><div id="knob"></div></div>
+<div id="panel">
+  <label>Cámara (cerca ↔ lejos)<input id="fov" type="range" min="50" max="120" value="90"></label>
+  <label>Velocidad<input id="speed" type="range" min="-1" max="1" step="0.05" value="0"></label>
+  <div id="updown"><button id="down" class="alt">▼</button><button id="up" class="alt">▲</button></div>
+</div>
+<div id="msg"></div>
+
+<script type="module">
+import * as THREE from 'three';
+import * as GS from './lib/gaussian-splats-3d.module.js';
+
+const $ = id => document.getElementById(id);
+if (matchMedia('(pointer:coarse)').matches) document.body.classList.add('touch');
+const msg = t => $('msg').textContent = t || '';
+
+const renderer = new THREE.WebGLRenderer({antialias:false});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const camera = new THREE.PerspectiveCamera(90, innerWidth/innerHeight, 0.02, 500);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); });
+
+const viewer = new GS.Viewer({
+  selfDrivenMode: false, renderer, camera, useBuiltInControls: false,
+  sharedMemoryForWorkers: false, gpuAcceleratedSort: false,
+  sceneRevealMode: GS.SceneRevealMode.Instant, antialiased: false
+});
+
+// ---- estado de la cámara (se camina en un mundo "y arriba"; "voltear" gira el mundo 180° en X)
+const pos = new THREE.Vector3(); let yaw = 0, pitch = 0, flipped = false, hasScene = false;
+const qFlip = new THREE.Quaternion(1, 0, 0, 0);
+
+async function openScene(url, name, ext) {
+  const fmt = {ply:GS.SceneFormat.Ply, splat:GS.SceneFormat.Splat, ksplat:GS.SceneFormat.KSplat, spz:GS.SceneFormat.Spz}[ext];
+  if (fmt === undefined) { msg('Formato no soportado: .' + ext); return; }
+  msg('Cargando ' + name + '…');
+  try {
+    if (hasScene) await viewer.removeSplatScene(0, false);
+    await viewer.addSplatScene(url, {format: fmt, showLoadingUI: true, progressiveLoad: false, splatAlphaRemovalThreshold: 5});
+    hasScene = true; pos.set(0,0,0); yaw = pitch = 0; msg(name);
+  } catch (e) { console.error(e); msg('No se pudo abrir: ' + (e.message || e)); }
+}
+$('file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  openScene(URL.createObjectURL(f), f.name, f.name.split('.').pop().toLowerCase());
+  e.target.value = '';
+};
+$('flip').onclick = () => flipped = !flipped;
+$('reset').onclick = () => { pos.set(0,0,0); yaw = pitch = 0; };
+$('fov').oninput = e => { camera.fov = +e.target.value; camera.updateProjectionMatrix(); };
+const src = new URLSearchParams(location.search).get('src');
+if (src) openScene(src, src.split('/').pop(), src.split('.').pop().toLowerCase());
+
+// ---- entrada
+const keys = {}, stick = {x:0, y:0};
+addEventListener('keydown', e => keys[e.code] = true);
+addEventListener('keyup', e => keys[e.code] = false);
+let up = 0;
+for (const [id, v] of [['up',1],['down',-1]]) {
+  const b = $(id);
+  b.addEventListener('pointerdown', () => up = v);
+  for (const ev of ['pointerup','pointerleave','pointercancel']) b.addEventListener(ev, () => { if (up === v) up = 0; });
+}
+let look = null; const cv = renderer.domElement;
+cv.addEventListener('pointerdown', e => { look = {id:e.pointerId, x:e.clientX, y:e.clientY}; cv.setPointerCapture(e.pointerId); });
+cv.addEventListener('pointermove', e => {
+  if (!look || look.id !== e.pointerId) return;
+  yaw -= (e.clientX - look.x) * .005;
+  pitch = Math.max(-1.45, Math.min(1.45, pitch - (e.clientY - look.y) * .005));
+  look.x = e.clientX; look.y = e.clientY;
+});
+const endLook = e => { if (look && look.id === e.pointerId) look = null; };
+cv.addEventListener('pointerup', endLook); cv.addEventListener('pointercancel', endLook);
+const stickEl = $('stick'), knob = $('knob'); let stickId = null;
+function moveStick(e) {
+  const r = stickEl.getBoundingClientRect(), R = r.width/2;
+  let dx = e.clientX - (r.left+R), dy = e.clientY - (r.top+R);
+  const d = Math.hypot(dx,dy); if (d > R) { dx *= R/d; dy *= R/d; }
+  knob.style.left = (R-20+dx)+'px'; knob.style.top = (R-20+dy)+'px'; stick.x = dx/R; stick.y = -dy/R;
+}
+stickEl.addEventListener('pointerdown', e => { stickId = e.pointerId; stickEl.setPointerCapture(e.pointerId); moveStick(e); });
+stickEl.addEventListener('pointermove', e => { if (e.pointerId === stickId) moveStick(e); });
+const endStick = e => { if (e.pointerId !== stickId) return; stickId = null; stick.x = stick.y = 0; knob.style.left = knob.style.top = '45px'; };
+stickEl.addEventListener('pointerup', endStick); stickEl.addEventListener('pointercancel', endStick);
+
+// ---- loop
+const clock = new THREE.Clock(), q = new THREE.Quaternion(), e = new THREE.Euler(0,0,0,'YXZ');
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), .05), speed = 1.4 * Math.pow(4, +$('speed').value);
+  let f = stick.y, r = stick.x, v = up;
+  if (keys.KeyW || keys.ArrowUp) f += 1;   if (keys.KeyS || keys.ArrowDown) f -= 1;
+  if (keys.KeyD || keys.ArrowRight) r += 1; if (keys.KeyA || keys.ArrowLeft) r -= 1;
+  if (keys.KeyR) v += 1; if (keys.KeyF) v -= 1;
+  const len = Math.hypot(f, r); if (len > 1) { f /= len; r /= len; }
+  const sx = Math.sin(yaw), cz = Math.cos(yaw);
+  pos.x += (-sx*f + cz*r) * speed * dt; pos.z += (-cz*f - sx*r) * speed * dt; pos.y += v * speed * dt * .6;
+
+  e.set(pitch, yaw, 0); q.setFromEuler(e);
+  if (flipped) { camera.position.set(pos.x, -pos.y, -pos.z); camera.quaternion.copy(qFlip).multiply(q); }
+  else { camera.position.copy(pos); camera.quaternion.copy(q); }
+  viewer.update(); viewer.render();
+});
+</script>
+</body>
+</html>
