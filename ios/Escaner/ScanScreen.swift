@@ -32,12 +32,12 @@ final class ScanModel: ObservableObject {
             // Con varias habitaciones intentamos unirlas en una sola estructura.
             if rooms.count > 1,
                let structure = try? await StructureBuilder(options: [.beautifyObjects]).capturedStructure(from: rooms) {
-                try structure.export(to: store.url(0), exportOptions: .parametric)
+                try structure.export(to: store.url(0), exportOptions: .mesh)
                 status = "Casa unida y guardada. Ve a la pestaña «Recorrer»."
             } else {
                 // Una sola habitación, o la unión falló: se guarda cada una por separado.
                 for (i, room) in rooms.enumerated() {
-                    try room.export(to: store.url(i), exportOptions: .parametric)
+                    try room.export(to: store.url(i), exportOptions: .mesh)
                 }
                 status = rooms.count > 1
                     ? "No se pudieron unir; guardé \(rooms.count) habitaciones por separado. Ve a «Recorrer»."

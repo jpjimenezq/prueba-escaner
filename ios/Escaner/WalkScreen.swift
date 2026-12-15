@@ -10,6 +10,7 @@ final class WalkInput {
 struct WalkScreen: View {
     @EnvironmentObject var store: HouseStore
     private let input = WalkInput()
+    @State private var fov = 100.0   // grados; más alto = cámara más alejada
 
     var body: some View {
         if !store.hasModel {
@@ -20,8 +21,17 @@ struct WalkScreen: View {
             }.padding()
         } else {
             ZStack(alignment: .bottomLeading) {
-                WalkRepresentable(urls: store.urls, version: store.version, input: input).ignoresSafeArea()
+                WalkRepresentable(urls: store.urls, version: store.version, input: input, fov: fov).ignoresSafeArea()
                 Joystick(input: input).padding(.leading, 30).padding(.bottom, 40)
+                VStack(spacing: 2) {
+                    Text("Cámara").font(.caption2).foregroundStyle(.white)
+                    Slider(value: $fov, in: 60...130).frame(width: 140)
+                    HStack { Text("cerca"); Spacer(); Text("lejos") }
+                        .font(.caption2).foregroundStyle(.white.opacity(0.8)).frame(width: 140)
+                }
+                .padding(10).background(.black.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .padding(.trailing, 20).padding(.bottom, 50)
             }
         }
     }
@@ -54,6 +64,7 @@ struct WalkRepresentable: UIViewRepresentable {
     let urls: [URL]
     let version: Int
     let input: WalkInput
+    let fov: Double
 
     func makeCoordinator() -> WalkCoordinator { WalkCoordinator(input: input) }
 
@@ -65,12 +76,14 @@ struct WalkRepresentable: UIViewRepresentable {
         view.delegate = context.coordinator
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(WalkCoordinator.pan(_:)))
         view.addGestureRecognizer(pan)
+        context.coordinator.fov = fov
         context.coordinator.load(urls: urls, into: view)
         context.coordinator.loadedVersion = version
         return view
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
+        if context.coordinator.fov != fov { context.coordinator.fov = fov }
         if context.coordinator.loadedVersion != version {
             context.coordinator.load(urls: urls, into: view)
             context.coordinator.loadedVersion = version
@@ -81,6 +94,8 @@ struct WalkRepresentable: UIViewRepresentable {
 final class WalkCoordinator: NSObject, SCNSceneRendererDelegate {
     let input: WalkInput
     var loadedVersion = 0
+    /// Campo de visión horizontal en grados. Más alto = cámara "más alejada" (gran angular).
+    var fov: Double = 100 { didSet { cameraNode.camera?.fieldOfView = CGFloat(fov) } }
     private var scene: SCNScene?
     private let cameraNode = SCNNode()
     private var yaw: Float = 0, pitch: Float = 0
@@ -100,7 +115,8 @@ final class WalkCoordinator: NSObject, SCNSceneRendererDelegate {
         guard !scene.rootNode.childNodes.isEmpty else { return }
         cameraNode.removeFromParentNode()
         cameraNode.camera = SCNCamera()
-        cameraNode.camera?.fieldOfView = 70
+        cameraNode.camera?.projectionDirection = .horizontal
+        cameraNode.camera?.fieldOfView = CGFloat(fov)
         cameraNode.camera?.zNear = 0.05
         scene.rootNode.addChildNode(cameraNode)
 
